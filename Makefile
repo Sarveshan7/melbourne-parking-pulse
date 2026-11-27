@@ -1,0 +1,22 @@
+.PHONY: install up down logs test lint poll-once
+
+install:            ## local dev environment
+	python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pip install -e .
+
+up:                 ## start the full stack (Kafka, poller, Spark, dashboard)
+	docker compose up --build -d
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f poller bronze-stream
+
+test:
+	python -m pytest -v
+
+lint:
+	ruff check .
+
+poll-once:          ## hit the live API once and print events (no Kafka needed)
+	python -m parking_pulse.ingest.poller --once --dry-run | head -20

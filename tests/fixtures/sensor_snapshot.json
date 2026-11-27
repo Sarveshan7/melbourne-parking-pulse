@@ -1,0 +1,8 @@
+[
+  {"lastupdated": "2026-11-27T04:10:21+00:00", "status_timestamp": "2026-11-27T04:02:13+00:00", "zone_number": 7550, "status_description": "Present", "kerbsideid": 22915, "location": {"lon": 144.9612, "lat": -37.8105}},
+  {"lastupdated": "2026-11-27T04:10:21+00:00", "status_timestamp": "2026-11-27T03:55:40+00:00", "zone_number": 7550, "status_description": "Unoccupied", "kerbsideid": 22916, "location": {"lon": 144.9614, "lat": -37.8106}},
+  {"lastupdated": "2026-11-27T04:10:21+00:00", "status_timestamp": "2026-11-27T04:08:02Z", "zone_number": null, "status_description": "Unoccupied", "kerbsideid": "60113", "location": null},
+  {"lastupdated": "2026-11-27T04:10:21+00:00", "status_timestamp": "", "zone_number": 7310, "status_description": "Present", "kerbsideid": 51002, "location": {"lon": 144.95, "lat": -37.81}},
+  {"lastupdated": "2026-11-27T04:10:21+00:00", "status_timestamp": "2026-11-27T04:01:00+00:00", "zone_number": 7310, "status_description": "Unknown", "kerbsideid": 51003, "location": {"lon": 144.95, "lat": -37.81}},
+  {"lastupdated": "2026-11-27T04:10:21+00:00", "status_timestamp": "2026-11-27T04:01:00+00:00", "zone_number": 7310, "status_description": "Present", "kerbsideid": null, "location": {"lon": 144.95, "lat": -37.81}}
+]

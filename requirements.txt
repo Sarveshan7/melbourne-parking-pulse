@@ -1,0 +1,6 @@
+requests>=2.32
+kafka-python>=2.2
+pyspark==4.1.1
+pandas>=2.2
+pyarrow>=17
+streamlit>=1.40
