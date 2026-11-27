@@ -94,6 +94,23 @@ make install
 
 *Coming soon:* model metrics against the baseline, pipeline throughput and latency.
 
+## Data quality findings
+
+A snapshot of the live feed on 27 Nov 2026 (6,324 bays) showed many sensors no longer report:
+
+| Last status change | Bays | Share |
+|---|---|---|
+| 2026 | 4,931 | 78% |
+| 2025 | 905 | 14% |
+| 2022–2024 | 488 | 8% |
+
+Only 3,678 bays (58%) changed status in the previous 7 days. The API still returns dead sensors with their last
+known status, so a bay that last reported in 2023 looks "vacant" today.
+
+**Decision:** bays with no status change for more than 7 days are flagged as stale and excluded from
+occupancy figures (configurable via `STALE_AFTER_HOURS`). In the CBD, a working sensor on a time-limited bay
+changes status several times a day, so a week of silence almost certainly means a fault.
+
 ## Data & attribution
 
 - [On-street Parking Bay Sensors](https://data.melbourne.vic.gov.au/explore/dataset/on-street-parking-bay-sensors/), City of Melbourne Open Data, CC BY 4.0
