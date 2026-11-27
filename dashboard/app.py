@@ -54,36 +54,44 @@ st.caption(
     f"Refreshes every {REFRESH_SECONDS}s."
 )
 
-status = load_latest_status()
-if status.empty:
-    st.info("Waiting for data. Is the poller and bronze stream running? See README > Quickstart.")
-    st.stop()
+@st.fragment(run_every=REFRESH_SECONDS)
+def live_view() -> None:
+    """Re-runs every REFRESH_SECONDS so the page updates without a browser refresh."""
+    status = load_latest_status()
+    if status.empty:
+        st.info("Waiting for data. Is the poller and bronze stream running? See README > Quickstart.")
+        return
 
-status = flag_stale(status, now=pd.Timestamp.now(tz="UTC"))
-active = status[~status["is_stale"]]
-stale_count = int(status["is_stale"].sum())
+    status = flag_stale(status, now=pd.Timestamp.now(tz="UTC"))
+    active = status[~status["is_stale"]]
+    stale_count = int(status["is_stale"].sum())
 
-occupied = int((active["status"] == "occupied").sum())
-vacant = int((active["status"] == "vacant").sum())
-newest = status["event_ts"].dt.tz_convert("Australia/Melbourne").max()
+    occupied = int((active["status"] == "occupied").sum())
+    vacant = int((active["status"] == "vacant").sum())
+    newest = status["event_ts"].dt.tz_convert("Australia/Melbourne").max()
 
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Active bays", f"{len(active):,}")
-c2.metric("Vacant now", f"{vacant:,}")
-c3.metric("Occupancy", f"{occupied / len(active):.0%}" if len(active) else "n/a")
-c4.metric(
-    "Stale sensors",
-    f"{stale_count:,}",
-    help=f"No status change for more than {STALE_AFTER.days} days. Excluded from the other figures.",
-)
-c5.metric("Latest sensor update", newest.strftime("%H:%M:%S") if pd.notna(newest) else "n/a")
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Active bays", f"{len(active):,}")
+    c2.metric("Vacant now", f"{vacant:,}")
+    c3.metric("Occupancy", f"{occupied / len(active):.0%}" if len(active) else "n/a")
+    c4.metric(
+        "Stale sensors",
+        f"{stale_count:,}",
+        help=f"No status change for more than {STALE_AFTER.days} days. Excluded from the other figures.",
+    )
+    c5.metric("Latest sensor update", newest.strftime("%H:%M:%S") if pd.notna(newest) else "n/a")
 
-show_stale = st.toggle("Show stale sensors on the map (grey)", value=False)
-map_df = status if show_stale else active
-map_df = map_df.assign(
-    color=map_df["status"].where(~map_df["is_stale"], "stale").map(COLOURS)
-)
-st.map(map_df, latitude="lat", longitude="lon", color="color", size=6)
+    show_stale = st.toggle("Show stale sensors on the map (grey)", value=False)
+    map_df = status if show_stale else active
+    map_df = map_df.assign(
+        color=map_df["status"].where(~map_df["is_stale"], "stale").map(COLOURS)
+    )
+    st.map(map_df, latitude="lat", longitude="lon", color="color", size=6)
+
+    st.caption(f"Last refreshed {pd.Timestamp.now(tz='Australia/Melbourne'):%H:%M:%S} (Melbourne time)")
+
+
+live_view()
 
 st.caption(
     "🟢 vacant · 🔴 occupied · ⚪ stale (no change in "
