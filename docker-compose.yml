@@ -87,3 +87,17 @@ services:
     ports:
       - "4041:4040"  # Spark UI (4041 so it doesn't clash with the streaming job)
 
+  # Silver layer: road-segment IDs for every 2019 interval + match-rate report.
+  # Needs the backfill first. Run with: docker compose run --rm --service-ports silver-build
+  silver-build:
+    <<: *app
+    profiles: ["batch"]
+    restart: "no"
+    command: >
+      spark-submit
+      --master local[*]
+      --driver-memory ${SPARK_DRIVER_MEMORY:-4g}
+      spark/jobs/silver_build.py
+    ports:
+      - "4041:4040"
+
