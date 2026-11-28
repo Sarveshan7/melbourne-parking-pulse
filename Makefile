@@ -1,4 +1,4 @@
-.PHONY: install up down logs test lint poll-once
+.PHONY: install up down logs test lint poll-once backfill
 
 install:            ## local dev environment
 	python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pip install -e .
@@ -20,3 +20,6 @@ lint:
 
 poll-once:          ## hit the live API once and print events (no Kafka needed)
 	python -m parking_pulse.ingest.poller --once --dry-run | head -20
+
+backfill:           ## load the 2019 history (needs data/raw/On-street_Car_Parking_Sensor_Data_-_2019.csv)
+	docker compose run --rm --service-ports backfill-2019

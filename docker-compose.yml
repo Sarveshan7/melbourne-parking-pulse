@@ -11,6 +11,7 @@ x-app: &app
       required: false  # copy .env.example to .env to override defaults
   volumes:
     - ./data/lake:/data/lake
+    - ./data/raw:/data/raw:ro   # downloaded source files, read-only
   environment:
     KAFKA_BOOTSTRAP: kafka:9092
     LAKE_PATH: /data/lake
@@ -71,3 +72,18 @@ services:
     command: streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0
     ports:
       - "8501:8501"
+
+  # One-off batch job, not started by `docker compose up`.
+  # Run with: docker compose run --rm backfill-2019
+  backfill-2019:
+    <<: *app
+    profiles: ["batch"]
+    restart: "no"
+    command: >
+      spark-submit
+      --master local[*]
+      --driver-memory ${SPARK_DRIVER_MEMORY:-4g}
+      spark/jobs/backfill_2019.py
+    ports:
+      - "4041:4040"  # Spark UI (4041 so it doesn't clash with the streaming job)
+

@@ -1,39 +1,14 @@
 """Checks the Spark parsing logic on a static DataFrame (no Kafka needed)."""
 
 import json
-import os
-import shutil
-import sys
-from pathlib import Path
 
 import pytest
 
-pyspark = pytest.importorskip("pyspark")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "spark" / "jobs"))
-
+pytest.importorskip("pyspark")
 from bronze_stream import parse_events  # noqa: E402
 
 pytestmark = pytest.mark.spark
 
-
-@pytest.fixture(scope="module")
-def spark():
-    # Spark runs on the JVM. Skip (not fail) on machines without Java,
-    # e.g. Windows dev laptops; CI and Docker both have Java.
-    if not shutil.which("java") and not os.environ.get("JAVA_HOME"):
-        pytest.skip("Java not found: Spark tests run in CI and Docker")
-
-    from pyspark.sql import SparkSession
-
-    session = (
-        SparkSession.builder.master("local[1]")
-        .appName("test-bronze")
-        .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    yield session
-    session.stop()
 
 def test_parse_events_types_and_drops_malformed(spark):
     good = {
