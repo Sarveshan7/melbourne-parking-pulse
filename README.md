@@ -94,6 +94,35 @@ make install
 
 *Coming soon:* model metrics against the baseline, pipeline throughput and latency.
 
+## Historical backfill (2019)
+
+`spark/jobs/backfill_2019.py` loads the City's 2019 sensor history into the bronze layer. Run it with `docker compose run --rm --service-ports backfill-2019`.
+
+| Metric | Value |
+|---|---|
+| Rows loaded | 42,672,743 (7.45 GB CSV, ~10.5 min on a laptop in Docker) |
+| Usable rows | 42,672,441 (99.9993%) |
+| Bays (street markers) / sensor devices | 5,013 / 6,665 |
+| Street blocks | 339 |
+| Time range (Melbourne) | 1 Jan 2019 00:00 → 31 Dec 2019 23:59:54 |
+
+**What I found while building it**
+- **Rows are status intervals, not parking sessions.** Each row says a bay was occupied *or* vacant from A to B, so occupancy at any moment = the number of occupied intervals covering it.
+- **Timestamps are Melbourne local time with no offset.** They're converted to UTC, with the two DST nights flagged (10,504 rows). The data spans exactly one Melbourne calendar year, which confirms that reading.
+- **Sensors get replaced.** There are 6,665 device IDs for 5,013 bays, so the bay key is `street_marker`, not `device_id`.
+- **`DurationMinutes` is unreliable text** (e.g. `"2,880"`). Duration is recomputed from the timestamps; 9,249 rows disagree with the file's value by more than a minute.
+- **Quality flags, not deletes.** 217 negative intervals, 85 over 24 h, 21,046 zero-length. Every row is kept, with flags and an `is_usable` column.
+- **No bay-level ID links 2019 to today's live feed.** The two are joined at the **road-segment (city block)** level instead, which is also what drivers care about. This is why the model forecasts free bays per block.
+- **The City's system splits intervals at restriction boundaries.** 518,800 intervals run exactly 00:00 → 07:30
+  (Melbourne time). That's 1.2% of rows, and it explains the 7.5 h spike in the duration distribution. Negative
+  intervals cluster at the same boundaries (07:30, 18:30, 00:00). Splits don't affect **occupancy** (a car is
+  counted the same either way), but they would make **stay lengths** look shorter, so session statistics need the
+  split intervals stitched back together first.
+- **The October DST night causes negative durations.** 51 of the 217 negative intervals fall on 6 Oct 2019, when
+  2:00–2:59 am doesn't exist but the source system still recorded times in it.
+- **Overnight activity is real.** Even at 1–4 am, around 600 intervals start per hour, so the model covers all 24
+  hours rather than only restriction hours.
+
 ## Data quality findings
 
 A snapshot of the live feed on 27 Nov 2026 (6,324 bays) showed many sensors no longer report:
