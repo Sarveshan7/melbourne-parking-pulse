@@ -152,6 +152,28 @@ Known issue: 12 segments fall within two 2019 blocks (the first is kept).
 - **Overnight activity is real.** Even at 1–4 am, around 600 intervals start per hour, so the model covers all 24
   hours rather than only restriction hours.
 
+## Occupancy per block (gold layer)
+
+`spark/jobs/gold_build.py` spreads every interval across the 15-minute slots it overlaps and computes, per block and
+slot, the **time-weighted** number of bays reporting, occupied and free. A car parked for 5 minutes counts as a
+third of a bay for that slot; offline sensors don't count as reporting. Overlapping records from sensor swaps
+(278k bay-slots) are capped so a bay never counts twice.
+
+| Metric | Value |
+|---|---|
+| Rows | 10.6M (337 blocks × 15-min slots across 2019, ~90% of the full grid) |
+| Mean occupancy | 48% |
+| Block-slots with < 1 free bay | 14% |
+| Bays reporting per block (p10 / median / p90) | 2 / 9 / 31 |
+
+![Average occupancy by hour, weekday vs weekend, 2019](docs/images/hourly_occupancy_2019.png)
+
+- **Weekdays peak at midday** (68% at 12:00), then **dip in the late afternoon** (48% at 17:00).
+- **A second peak follows 18:30**, when most meters switch off (63–66% at 19:00–20:00). Weekend evenings are the
+  busiest time of the week.
+- **Known limitation:** clearway bays (no stopping in peak hours) still report as vacant, so part of the afternoon
+  dip may be bays that look free but can't legally be used. The `sign` column could separate these.
+
 ## Data quality findings
 
 A snapshot of the live feed on 27 Nov 2026 (6,324 bays) showed many sensors no longer report:

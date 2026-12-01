@@ -101,3 +101,17 @@ services:
     ports:
       - "4041:4040"
 
+  # Gold layer: occupancy per block per 15 minutes. Needs silver first.
+  # Run with: docker compose run --rm --service-ports gold-build
+  gold-build:
+    <<: *app
+    profiles: ["batch"]
+    restart: "no"
+    command: >
+      spark-submit
+      --master local[*]
+      --driver-memory ${SPARK_DRIVER_MEMORY:-4g}
+      spark/jobs/gold_build.py
+    ports:
+      - "4041:4040"
+

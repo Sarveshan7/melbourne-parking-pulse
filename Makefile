@@ -1,4 +1,4 @@
-.PHONY: install up down logs test lint poll-once backfill silver
+.PHONY: install up down logs test lint poll-once backfill silver gold
 
 install:            ## local dev environment
 	python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pip install -e .
@@ -26,3 +26,6 @@ backfill:           ## load the 2019 history (needs data/raw/On-street_Car_Parki
 
 silver:             ## road-segment matching + silver intervals (run after backfill)
 	docker compose build && docker compose run --rm --service-ports silver-build
+
+gold:               ## occupancy per block per 15 min (run after silver)
+	docker compose build && docker compose run --rm --service-ports gold-build
