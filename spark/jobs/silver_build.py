@@ -1,4 +1,9 @@
-"""Silver layer: give every sensor interval a road-segment (city block) ID.
+"""Silver layer: give every sensor interval a block ID, and link today's live bays to the same blocks.
+
+The forecasting unit is the 2019 street block (street + two cross streets), because that's
+where the training history lives. Today's road segments are mapped into those blocks
+(one block can be several segments, see parking_pulse.blocks), and live bays reach a block
+through their segment.
 
 Inputs
     bronze/sensor_history_2019          from backfill_2019.py
@@ -7,9 +12,10 @@ Inputs
 
 Outputs (under $LAKE_PATH/silver)
     dim_segment              one row per road segment: description, location, bay counts
-    dim_kerbside             live KerbsideID -> road segment (joins the live feed to blocks)
-    block_map_2019           2019 (street, cross street, cross street) -> road segment + match type
-    sensor_intervals_2019    usable 2019 intervals with road_segment_id, partitioned by arrival_date
+    block_map_2019           one row per 2019 block: block_id, name, match type, segment count
+    block_segments           block_id -> today's road_segment_id (one-to-many)
+    dim_kerbside             live KerbsideID -> road segment -> block_id
+    sensor_intervals_2019    usable 2019 intervals with block_id, partitioned by arrival_date
     _reports/silver_summary.json, _reports/silver_unmatched_blocks.csv
 
 Run (inside Docker, from the repo root):
@@ -27,7 +33,7 @@ import pandas as pd
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from parking_pulse.blocks import Segment, build_segments, match_blocks
+from parking_pulse.blocks import Segment, block_name, build_segments, match_blocks
 
 LAKE = os.getenv("LAKE_PATH", "/data/lake")
 BAYS_CSV = os.getenv("BAYS_CSV", "/data/raw/on-street-parking-bays.csv")
@@ -37,8 +43,19 @@ SILVER = f"{LAKE}/silver"
 REPORTS = Path(f"{LAKE}/_reports")
 
 BLOCK_COLUMNS = ["street_name", "between_street1", "between_street2"]
+
 DIM_SEGMENT_COLUMNS = ["road_segment_id", "description", "lat", "lon", "n_bays", "n_sensor_bays", "block_key"]
-BLOCK_MAP_COLUMNS = [*BLOCK_COLUMNS, "rows", "road_segment_id", "match_type"]
+DIM_SEGMENT_SCHEMA = (
+    "road_segment_id int, description string, lat double, lon double, "
+    "n_bays int, n_sensor_bays int, block_key string"
+)
+BLOCK_MAP_COLUMNS = [*BLOCK_COLUMNS, "block_id", "block_name", "rows", "n_segments", "match_type"]
+BLOCK_MAP_SCHEMA = (
+    "street_name string, between_street1 string, between_street2 string, block_id string, "
+    "block_name string, rows long, n_segments int, match_type string"
+)
+BLOCK_SEGMENTS_SCHEMA = "block_id string, road_segment_id int, match_type string"
+DIM_KERBSIDE_SCHEMA = "kerbside_id string, road_segment_id int, block_id string"
 
 
 def build_spark() -> SparkSession:
@@ -68,8 +85,8 @@ def load_bays(path: str) -> pd.DataFrame:
     return bays
 
 
-def build_dims(bays: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[Segment], dict]:
-    """Road-segment and kerbside dimension tables, plus parsed segments for matching."""
+def build_segment_dims(bays: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[Segment], dict]:
+    """Road-segment table, kerbside -> segment table, and parsed segments for matching."""
     descriptions = bays.groupby("RoadSegmentID")["RoadSegmentDescription"].first()
     segments = build_segments(descriptions.items())
     key_by_id = {s.road_segment_id: s.key for s in segments}
@@ -93,7 +110,7 @@ def build_dims(bays: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[Seg
 
     kerbside = bays.loc[has_sensor, ["KerbsideID", "RoadSegmentID"]].drop_duplicates()
     conflicts = int(kerbside["KerbsideID"].duplicated().sum())  # one kerbside listed under 2+ segments
-    dim_kerbside = (
+    kerbside_segment = (
         kerbside.drop_duplicates("KerbsideID")
         .rename(columns={"KerbsideID": "kerbside_id", "RoadSegmentID": "road_segment_id"})
         .reset_index(drop=True)
@@ -101,37 +118,60 @@ def build_dims(bays: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[Seg
 
     stats = {
         "segments_total": int(dim_segment.shape[0]),
-        "segments_parseable": len(segments),
-        "kerbsides_with_segment": int(dim_kerbside.shape[0]),
+        "segments_street_blocks": len(segments),  # the rest are intersections and laneways
+        "kerbsides_with_segment": int(kerbside_segment.shape[0]),
         "kerbside_segment_conflicts": conflicts,
     }
-    return dim_segment, dim_kerbside, segments, stats
+    return dim_segment, kerbside_segment, segments, stats
 
 
-def build_block_map(history_blocks: pd.DataFrame, segments: list[Segment]) -> pd.DataFrame:
-    """history_blocks: distinct 2019 (street_name, between_street1, between_street2, rows)."""
+def build_block_tables(
+    history_blocks: pd.DataFrame, segments: list[Segment]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """history_blocks: distinct 2019 (street_name, between_street1, between_street2, rows).
+
+    Returns (block_map, block_segments). Several raw 2019 spellings can share a block_id.
+    """
     triples = list(history_blocks[BLOCK_COLUMNS].itertuples(index=False, name=None))
     matches = match_blocks(triples, segments)
+
     block_map = history_blocks.copy()
-    block_map["road_segment_id"] = pd.array([m.road_segment_id for m in matches], dtype="Int64")
+    block_map["block_id"] = [m.block_id for m in matches]
+    block_map["block_name"] = [block_name(m.block_id) if m.block_id else None for m in matches]
+    block_map["n_segments"] = [len(m.segment_ids) for m in matches]
     block_map["match_type"] = [m.match_type for m in matches]
-    return block_map
+
+    links = {(m.block_id, seg_id, m.match_type) for m in matches for seg_id in m.segment_ids}
+    block_segments = pd.DataFrame(sorted(links), columns=["block_id", "road_segment_id", "match_type"])
+    return block_map, block_segments
+
+
+def build_dim_kerbside(
+    kerbside_segment: pd.DataFrame, block_segments: pd.DataFrame
+) -> tuple[pd.DataFrame, int]:
+    """Live kerbside -> segment -> block. Returns the table and how many segments sit in 2+ blocks."""
+    seg_block = block_segments[["road_segment_id", "block_id"]].drop_duplicates()
+    multi = int(seg_block["road_segment_id"].duplicated().sum())
+    seg_block = seg_block.drop_duplicates("road_segment_id")  # keep the first block for shared segments
+    dim = kerbside_segment.merge(seg_block, on="road_segment_id", how="left")
+    return dim[["kerbside_id", "road_segment_id", "block_id"]], multi
 
 
 # ---------------------------------------------------------------- big table (Spark)
 
 
-def attach_segments(history: DataFrame, block_map: DataFrame) -> DataFrame:
-    """Usable 2019 intervals + road_segment_id. block_map is tiny, so it's broadcast."""
+def attach_blocks(history: DataFrame, block_map: DataFrame) -> DataFrame:
+    """Usable 2019 intervals + block_id. block_map is tiny, so it's broadcast."""
     cond = [history[c].eqNullSafe(block_map[c]) for c in BLOCK_COLUMNS]
     joined = history.filter(F.col("is_usable")).join(
-        F.broadcast(block_map.select(*BLOCK_COLUMNS, "road_segment_id", "match_type")), cond, "left"
+        F.broadcast(block_map.select(*BLOCK_COLUMNS, "block_id", "match_type")), cond, "left"
     )
     return joined.select(
         F.col("street_marker").alias("bay_id"),  # sensors were swapped mid-year; the marker is the bay
         "device_id",
-        "road_segment_id",
-        F.coalesce(F.col("match_type"), F.lit("no_candidate")).alias("match_type"),
+        "block_id",
+        F.coalesce(F.col("match_type"), F.lit("unparseable")).alias("match_type"),
+        F.col("match_type").isin("exact", "chain").alias("block_matched"),
         "arrival_ts",
         "departure_ts",
         "duration_s",
@@ -146,17 +186,6 @@ def attach_segments(history: DataFrame, block_map: DataFrame) -> DataFrame:
         "flag_dst_ambiguous",
         "arrival_date",
     )
-
-
-DIM_SEGMENT_SCHEMA = (
-    "road_segment_id int, description string, lat double, lon double, "
-    "n_bays int, n_sensor_bays int, block_key string"
-)
-DIM_KERBSIDE_SCHEMA = "kerbside_id string, road_segment_id int"
-BLOCK_MAP_SCHEMA = (
-    "street_name string, between_street1 string, between_street2 string, "
-    "rows long, road_segment_id int, match_type string"
-)
 
 
 def to_spark(spark: SparkSession, df: pd.DataFrame, schema: str) -> DataFrame:
@@ -179,28 +208,29 @@ def main() -> None:
     spark.sparkContext.setLogLevel("WARN")
 
     print(f"Loading bays from {BAYS_CSV}")
-    dim_segment, dim_kerbside, segments, stats = build_dims(load_bays(BAYS_CSV))
+    dim_segment, kerbside_segment, segments, stats = build_segment_dims(load_bays(BAYS_CSV))
 
     history = spark.read.parquet(HISTORY)
     print("Finding distinct 2019 street blocks...")
     history_blocks = (
         history.filter(F.col("is_usable")).groupBy(*BLOCK_COLUMNS).count().withColumnRenamed("count", "rows")
     ).toPandas()
-    block_map = build_block_map(history_blocks, segments)
+    block_map, block_segments = build_block_tables(history_blocks, segments)
+    dim_kerbside, segments_in_multiple_blocks = build_dim_kerbside(kerbside_segment, block_segments)
 
-    # Small tables: one file each.
     block_map_sdf = to_spark(spark, block_map[BLOCK_MAP_COLUMNS], BLOCK_MAP_SCHEMA)
     small_tables = {
         "dim_segment": to_spark(spark, dim_segment[DIM_SEGMENT_COLUMNS], DIM_SEGMENT_SCHEMA),
-        "dim_kerbside": to_spark(spark, dim_kerbside, DIM_KERBSIDE_SCHEMA),
         "block_map_2019": block_map_sdf,
+        "block_segments": to_spark(spark, block_segments, BLOCK_SEGMENTS_SCHEMA),
+        "dim_kerbside": to_spark(spark, dim_kerbside, DIM_KERBSIDE_SCHEMA),
     }
     for name, table in small_tables.items():
         table.coalesce(1).write.mode("overwrite").parquet(f"{SILVER}/{name}")
 
     print("Writing silver intervals...")
     (
-        attach_segments(history, block_map_sdf)
+        attach_blocks(history, block_map_sdf)
         .repartition("arrival_date")
         .write.mode("overwrite")
         .partitionBy("arrival_date")
@@ -209,27 +239,28 @@ def main() -> None:
 
     # ---- report
     total_rows = int(block_map["rows"].sum())
-    by_type = block_map.groupby("match_type").agg(blocks=("rows", "size"), rows=("rows", "sum"))
-    matched = block_map["road_segment_id"].notna()
+    matched = block_map["match_type"].isin(["exact", "chain"])
+    by_type = block_map.groupby("match_type").agg(spellings=("rows", "size"), rows=("rows", "sum"))
     summary = {
         **stats,
-        "blocks_2019": int(len(block_map)),
-        "blocks_matched": int(matched.sum()),
-        "block_match_rate": round(float(matched.mean()), 4),
+        "block_spellings_2019": int(len(block_map)),
+        "blocks_2019": int(block_map["block_id"].nunique()),
+        "blocks_matched": int(block_map.loc[matched, "block_id"].nunique()),
         "row_match_rate": round(float(block_map.loc[matched, "rows"].sum() / total_rows), 4),
-        "matched_segments": int(block_map.loc[matched, "road_segment_id"].nunique()),
-        "by_match_type": {k: {"blocks": int(v.blocks), "rows": int(v.rows)} for k, v in by_type.iterrows()},
+        "segments_used": int(block_segments["road_segment_id"].nunique()),
+        "segments_in_multiple_blocks": segments_in_multiple_blocks,
+        "by_match_type": {
+            k: {"spellings": int(v.spellings), "rows": int(v.rows)} for k, v in by_type.iterrows()
+        },
     }
 
     if Path(LIVE).exists():
-        live_ids = spark.read.parquet(LIVE).select("kerbside_id").distinct().toPandas()["kerbside_id"]
-        mapped = dim_kerbside[dim_kerbside["kerbside_id"].isin(set(live_ids))]
-        trained_segments = set(block_map.loc[matched, "road_segment_id"].astype(int))
-        summary["live_kerbsides"] = int(live_ids.nunique())
-        summary["live_kerbsides_with_segment"] = int(mapped.shape[0])
-        summary["live_kerbsides_in_2019_matched_segments"] = int(
-            mapped["road_segment_id"].isin(trained_segments).sum()
-        )
+        live_ids = set(spark.read.parquet(LIVE).select("kerbside_id").distinct().toPandas()["kerbside_id"])
+        live = dim_kerbside[dim_kerbside["kerbside_id"].isin(live_ids)]
+        summary["live_kerbsides"] = len(live_ids)
+        summary["live_kerbsides_with_segment"] = int(live.shape[0])
+        summary["live_kerbsides_with_block"] = int(live["block_id"].notna().sum())
+        summary["live_blocks_covered"] = int(live["block_id"].nunique())
 
     summary["runtime_s"] = round(time.time() - started)
     REPORTS.mkdir(parents=True, exist_ok=True)
@@ -240,7 +271,8 @@ def main() -> None:
     print("\n=== SILVER SUMMARY ===")
     print(json.dumps(summary, indent=2))
     print(f"\nTop unmatched blocks (full list in {REPORTS / 'silver_unmatched_blocks.csv'}):")
-    print(unmatched.head(15).to_string(index=False) if len(unmatched) else "  none")
+    cols = [*BLOCK_COLUMNS, "rows", "match_type"]
+    print(unmatched[cols].head(15).to_string(index=False) if len(unmatched) else "  none")
     spark.stop()
 
 

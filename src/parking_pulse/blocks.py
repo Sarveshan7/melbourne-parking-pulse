@@ -6,14 +6,24 @@ describe *where* a bay is:
     2019:    StreetName="BOURKE STREET", BetweenStreet1="RUSSELL STREET", BetweenStreet2="EXHIBITION STREET"
     today:   RoadSegmentDescription="Bourke Street between Russell Street and Exhibition Street"
 
-So a block is identified by its street plus its two cross streets, in either order.
+The forecasting unit is the 2019 block (that's where the training history lives).
+Today's map is finer: one 2019 block can be cut into several segments at laneways, e.g.
+
+    2019:  City Road between Kings Way and Power Street
+    today: City Road between Power Street and Balston Street
+           City Road between Balston Street and Kings Way
+
+So each 2019 block is matched to the *chain* of today's segments that runs along the same
+street from one cross street to the other. If no such chain exists the block is left
+unmatched: a wrong match (e.g. to the neighbouring block) would silently corrupt the data.
+
 Everything here is pure Python on small tables (hundreds of blocks), so it's easy to test.
 """
 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -41,6 +51,8 @@ SUFFIXES = {
 # Applied only to the FIRST word: "LT COLLINS STREET" -> "LITTLE COLLINS STREET".
 PREFIXES = {"LT": "LITTLE", "LTL": "LITTLE"}
 
+MAX_CHAIN = 4  # a 2019 block split into more than 4 pieces today is suspicious; leave it unmatched
+
 _DESCRIPTION = re.compile(r"^\s*(?P<street>.+?)\s+between\s+(?P<a>.+)\s+and\s+(?P<b>.+?)\s*$", re.IGNORECASE)
 
 
@@ -61,18 +73,23 @@ def normalise_street(name: str | None) -> str | None:
 def block_key(street: str | None, cross_a: str | None, cross_b: str | None) -> str | None:
     """'STREET|CROSS1|CROSS2' with the cross streets sorted, so order doesn't matter."""
     s, a, b = normalise_street(street), normalise_street(cross_a), normalise_street(cross_b)
-    if not (s and a and b):
+    if not (s and a and b) or a == b:
         return None
     first, second = sorted((a, b))
     return f"{s}|{first}|{second}"
 
 
+def block_name(key: str) -> str:
+    """'CITY ROAD|KINGS WAY|POWER STREET' -> 'City Road (Kings Way – Power Street)'."""
+    street, a, b = key.split("|")
+    return f"{street.title()} ({a.title()} – {b.title()})"
+
+
 def parse_description(description: str | None) -> tuple[str, str, str] | None:
     """'Bourke Street between Russell Street and Exhibition Street' -> (street, cross_a, cross_b).
 
-    Splits on the first ' between ' and the LAST ' and ', so a cross street with 'and'
-    in its name is unlikely but handled on the street side. Returns None if the
-    description doesn't follow the 'X between A and B' pattern.
+    Returns None for descriptions that aren't street blocks, such as
+    'Intersection of Lygon Street and Pelham Street' or 'Chester Lane from Flinders Lane'.
     """
     if not description:
         return None
@@ -94,8 +111,13 @@ class BlockMatch:
     street: str
     cross_a: str
     cross_b: str
-    road_segment_id: int | None
-    match_type: str  # exact | one_cross_street | ambiguous | no_candidate | unparseable
+    block_id: str | None  # the normalised 2019 key, or None if unparseable
+    segment_ids: tuple[int, ...]  # today's road segments that make up this block
+    match_type: str  # exact | chain | no_street | no_path | unparseable
+
+    @property
+    def matched(self) -> bool:
+        return bool(self.segment_ids)
 
 
 def build_segments(rows: Iterable[tuple[int, str]]) -> list[Segment]:
@@ -110,44 +132,67 @@ def build_segments(rows: Iterable[tuple[int, str]]) -> list[Segment]:
     return list(seen.values())
 
 
-def match_blocks(
-    blocks: Iterable[tuple[str, str, str]], segments: Iterable[Segment]
-) -> list[BlockMatch]:
-    """Match each 2019 (street, cross_a, cross_b) to a road segment.
-
-    1. exact:            same street and the same two cross streets (any order).
-    2. one_cross_street: same street and exactly one shared cross street, and only one
-                         such segment exists (e.g. a cross street that was renamed).
-    Anything else is left unmatched and reported, rather than guessed.
-    """
-    by_key: dict[str, list[Segment]] = defaultdict(list)
-    by_street: dict[str, list[tuple[Segment, set[str]]]] = defaultdict(list)
+def _street_graphs(segments: Iterable[Segment]) -> dict[str, dict[str, dict[str, list[int]]]]:
+    """street -> cross street -> neighbouring cross street -> segment IDs joining them."""
+    graphs: dict[str, dict[str, dict[str, list[int]]]] = defaultdict(lambda: defaultdict(dict))
     for seg in segments:
-        by_key[seg.key].append(seg)
         street, a, b = seg.key.split("|")
-        by_street[street].append((seg, {a, b}))
+        graphs[street][a].setdefault(b, []).append(seg.road_segment_id)
+        graphs[street][b].setdefault(a, []).append(seg.road_segment_id)
+    return graphs
 
+
+def _shortest_chain(graph: dict[str, dict[str, list[int]]], start: str, end: str, max_hops: int):
+    """Breadth-first search along one street; returns the hops [(u, v), ...] or None."""
+    if start not in graph or end not in graph:
+        return None
+    previous: dict[str, str | None] = {start: None}
+    queue = deque([(start, 0)])
+    while queue:
+        node, depth = queue.popleft()
+        if node == end:
+            hops, current = [], end
+            while previous[current] is not None:
+                hops.append((previous[current], current))
+                current = previous[current]
+            return hops[::-1]
+        if depth == max_hops:
+            continue
+        for neighbour in sorted(graph[node]):  # sorted: deterministic results
+            if neighbour not in previous:
+                previous[neighbour] = node
+                queue.append((neighbour, depth + 1))
+    return None
+
+
+def match_blocks(
+    blocks: Iterable[tuple[str, str, str]], segments: Iterable[Segment], max_chain: int = MAX_CHAIN
+) -> list[BlockMatch]:
+    """Match each 2019 (street, cross_a, cross_b) to the chain of today's segments between them.
+
+    exact      one hop: today has a segment with the same street and cross streets
+               (every segment with that description is included)
+    chain      2..max_chain hops along the same street, e.g. split at a laneway
+    no_street  the street has no parseable segments today
+    no_path    the street exists, but its segments don't connect the two cross streets
+    """
+    graphs = _street_graphs(segments)
     results = []
     for street, cross_a, cross_b in blocks:
         key = block_key(street, cross_a, cross_b)
         if key is None:
-            results.append(BlockMatch(street, cross_a, cross_b, None, "unparseable"))
+            results.append(BlockMatch(street, cross_a, cross_b, None, (), "unparseable"))
             continue
-
-        exact = by_key.get(key, [])
-        if exact:
-            # Several segment IDs can share a description; take the lowest for a stable choice.
-            best = min(s.road_segment_id for s in exact)
-            results.append(BlockMatch(street, cross_a, cross_b, best, "exact"))
-            continue
-
         s, a, b = key.split("|")
-        partial = [seg for seg, crosses in by_street.get(s, []) if len(crosses & {a, b}) == 1]
-        if len(partial) == 1:
-            seg_id = partial[0].road_segment_id
-            results.append(BlockMatch(street, cross_a, cross_b, seg_id, "one_cross_street"))
-        elif len(partial) > 1:
-            results.append(BlockMatch(street, cross_a, cross_b, None, "ambiguous"))
-        else:
-            results.append(BlockMatch(street, cross_a, cross_b, None, "no_candidate"))
+        if s not in graphs:
+            results.append(BlockMatch(street, cross_a, cross_b, key, (), "no_street"))
+            continue
+        hops = _shortest_chain(graphs[s], a, b, max_chain)
+        if not hops:
+            results.append(BlockMatch(street, cross_a, cross_b, key, (), "no_path"))
+            continue
+        ids = sorted({seg_id for u, v in hops for seg_id in graphs[s][u][v]})
+        results.append(
+            BlockMatch(street, cross_a, cross_b, key, tuple(ids), "exact" if len(hops) == 1 else "chain")
+        )
     return results

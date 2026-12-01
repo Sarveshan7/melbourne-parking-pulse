@@ -106,6 +106,35 @@ make install
 | Street blocks | 339 |
 | Time range (Melbourne) | 1 Jan 2019 00:00 → 31 Dec 2019 23:59:54 |
 
+## Linking 2019 history to today's bays (silver layer)
+
+There is no bay ID shared between the 2019 history and today's live feed (the `marker_id` link in the City's
+documentation no longer exists). Both describe *where* a bay is, though, so they are joined at the **street-block**
+level: 2019's `StreetName` + two cross streets ↔ today's `RoadSegmentDescription` ↔ live `KerbsideID`.
+
+| Metric | Value |
+|---|---|
+| 2019 blocks | 337 (from 343 spellings) |
+| Matched exactly | 84.3% of 2019 rows |
+| Matched by chaining split segments | 3.1% |
+| **Total 2019 rows linked to today's map** | **87.4%** |
+| Live bays with a block (and so with history) | 2,482 of 6,324, across 154 blocks |
+
+**How matching works.** Street names are normalised (case, punctuation, `St`→`Street`, `Lt`→`Little`, but
+`St Kilda Road` keeps its Saint). Today's map is finer than 2019's: blocks are split at laneways (e.g. City Road
+Kings Way–Power St is now two segments joined at Balston St). So each 2019 block is matched to the chain of segments
+along the same street between its two cross streets.
+
+**What I got wrong first, and fixed.** My first version also matched blocks that shared just one cross street
+with a segment. Checking real cases (La Trobe St, William–Queen) showed this could pick the *neighbouring* block
+when the right segment was missing. A wrong match silently corrupts training data, so v2 never guesses: blocks
+without a provable chain stay unmatched. The match rate fell from 89.4% to 87.4%, and every match is now justified.
+
+**Unmatched blocks** (12.6% of rows) are mostly blocks that no longer appear in today's bays dataset, e.g. William
+St (Little Bourke–Bourke) and much of Docklands, which suggests their parking has been removed since 2019. They're
+still used for **training**; forecasts are only **served** for blocks linked to today's bays.
+Known issue: 12 segments fall within two 2019 blocks (the first is kept).
+
 **What I found while building it**
 - **Rows are status intervals, not parking sessions.** Each row says a bay was occupied *or* vacant from A to B, so occupancy at any moment = the number of occupied intervals covering it.
 - **Timestamps are Melbourne local time with no offset.** They're converted to UTC, with the two DST nights flagged (10,504 rows). The data spans exactly one Melbourne calendar year, which confirms that reading.
