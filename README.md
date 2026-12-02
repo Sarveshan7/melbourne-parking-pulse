@@ -174,6 +174,38 @@ third of a bay for that slot; offline sensors don't count as reporting. Overlapp
 - **Known limitation:** clearway bays (no stopping in peak hours) still report as vacant, so part of the afternoon
   dip may be bays that look free but can't legally be used. The `sign` column could separate these.
 
+## Forecasting free bays
+
+`spark/jobs/model_train.py` forecasts free bays per block 15, 30 and 60 minutes ahead with Spark MLlib
+gradient-boosted trees.
+
+**Honest evaluation.** Train on Jan–Sep 2019, choose between model variants on October, then report Nov–Dec once.
+Profiles and averages are learned from training months only. Features are joined on exact (block, time), so a
+sensor outage leaves a gap rather than silently using the wrong time.
+
+**Baselines first.** A forecast is only useful if it beats: *same as now* (persistence), *same time last week*,
+and *this block's usual occupancy for the hour*.
+
+| Horizon | Model MAE (bays) | Same as now | Last week | Usual for hour | vs best baseline |
+|---|---|---|---|---|---|
+| 15 min | **0.575** | 0.582 | 2.062 | 1.885 | +1.2% |
+| 30 min | **0.862** | 0.902 | 2.063 | 1.889 | +4.4% |
+| 60 min | **1.179** | 1.349 | 2.063 | 1.896 | **+12.6%** (RMSE −22%) |
+
+**What I got wrong first.** My first model predicted free bays directly and *lost* to "same as now" at 15 and 30
+minutes. It leaned on the current value for ~75% of its decisions, and tree ensembles approximate "copy this number"
+as a staircase, so small errors added up across blocks of 2 to 100+ bays. Reframing the target as the **change in
+occupancy rate** (weighted by block size) let "no change" be the easy default. The reframed model is 9–19% better and
+beats every baseline. An absolute-loss version was also tried and rejected on validation: Spark's absolute-loss GBT
+overshoots when the target is a small rate change.
+
+**What it learned.** The top features are the block's usual hourly pattern, current occupancy, last week, time of day
+and **minutes from 18:30**, the meter cut-off behind the evening surge in the chart above.
+
+**Limitations.** At 15 minutes the model essentially ties persistence: parking rarely changes that fast. For the yes/no
+question "will this block be full?", persistence is still better at 15–30 minutes (F1 0.82 vs 0.75); a dedicated
+classifier is future work. Trained on pre-COVID 2019 data, so live accuracy needs checking against today's patterns.
+
 ## Data quality findings
 
 A snapshot of the live feed on 27 Nov 2026 (6,324 bays) showed many sensors no longer report:

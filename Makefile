@@ -1,4 +1,4 @@
-.PHONY: install up down logs test lint poll-once backfill silver gold
+.PHONY: install up down logs test lint poll-once backfill silver gold model
 
 install:            ## local dev environment
 	python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pip install -e .
@@ -29,3 +29,6 @@ silver:             ## road-segment matching + silver intervals (run after backf
 
 gold:               ## occupancy per block per 15 min (run after silver)
 	docker compose build && docker compose run --rm --service-ports gold-build
+
+model:              ## train + evaluate free-bay forecasts (run after gold)
+	docker compose build && docker compose run --rm --service-ports model-train

@@ -115,3 +115,17 @@ services:
     ports:
       - "4041:4040"
 
+  # Train and evaluate the free-bay forecasts. Needs gold first.
+  # Run with: docker compose run --rm --service-ports model-train
+  model-train:
+    <<: *app
+    profiles: ["batch"]
+    restart: "no"
+    command: >
+      spark-submit
+      --master local[*]
+      --driver-memory ${SPARK_DRIVER_MEMORY:-4g}
+      spark/jobs/model_train.py
+    ports:
+      - "4041:4040"
+
